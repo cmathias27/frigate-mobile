@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../app/theme.dart';
 import '../../core/frigate/capabilities.dart';
 import '../../core/storage/preferences.dart';
 import '../../l10n/app_localizations.dart';
+import '../live/live_controller.dart';
 import '../live/live_pane.dart';
+import '../live/live_tools.dart';
 import '../live/photo.dart';
+import '../live/ptz_pad.dart';
 import 'calendar_sheet.dart';
+import 'camera_toolbar.dart';
 import 'clip_sheet.dart';
 import 'motion_passages.dart';
 import 'recording_history.dart';
@@ -75,6 +81,12 @@ abstract final class TimelineScreenDefaults {
 abstract final class TimelineLayout {
   /// Most of the screen height given to the video, the rest to the controls.
   static const maxVideoShare = 0.6;
+
+  /// A phone, not a tablet: turned, it shows the video alone.
+  static const phoneShortestSide = 600.0;
+
+  /// Most a pinch enlarges the video.
+  static const maxZoom = 6.0;
 }
 
 class TimelineScreen extends StatefulWidget {
@@ -103,6 +115,14 @@ class TimelineScreen extends StatefulWidget {
   /// Alerts and detections for previous and next; motion only without it.
   final ReviewSeeker? reviews;
 
+  /// In full screen the live opens the lightest stream rather than the main
+  /// one (the view under the bars follows [LiveSource.lightStreamFirst]).
+  final bool fullScreenLightFirst;
+
+  /// Told when the video goes full screen and back, so the screen around it
+  /// can hide its bars.
+  final ValueChanged<bool>? onFullScreen;
+
   const TimelineScreen({
     super.key,
     required this.cameras,
@@ -115,6 +135,8 @@ class TimelineScreen extends StatefulWidget {
     this.preferences,
     this.live,
     this.reviews,
+    this.fullScreenLightFirst = false,
+    this.onFullScreen,
   });
 
   @override
@@ -144,6 +166,24 @@ class _TimelineScreenState extends State<TimelineScreen>
   bool _live = false;
   Timer? _liveTick;
 
+  /// Images and video of the camera while live.
+  LiveController? _liveCamera;
+
+  /// The pan and tilt pad shows instead of the bands.
+  bool _ptzOpen = false;
+
+  /// The video fills the screen; [_overlay] shows the controls over it.
+  bool _fullScreen = false;
+  bool _overlay = false;
+
+  /// Last orientation seen on a phone, to follow each turn.
+  bool? _turned;
+
+  late final PageController _pages;
+  final _videoKey = GlobalKey();
+  final _zoom2d = TransformationController();
+  bool _zoomed = false;
+
   DateTime _now() => (widget.clock ?? DateTime.now)();
 
   DateTime get _liveEdge => _now().subtract(TimelineScreenDefaults.liveMargin);
@@ -161,6 +201,8 @@ class _TimelineScreenState extends State<TimelineScreen>
     final openAt = widget.openAt;
     final known = widget.cameras.any((c) => c.name == openAt?.camera);
     _camera = known ? openAt!.camera : widget.cameras.first.name;
+    _pages = PageController(initialPage: _cameraIndex(_camera));
+    _zoom2d.addListener(_onZoom);
     _playhead = known
         ? openAt!.start
         : _now().subtract(TimelineScreenDefaults.startBehindNow);
@@ -213,9 +255,122 @@ class _TimelineScreenState extends State<TimelineScreen>
   /// Previous and next go to alerts and detections.
   bool get _onReviews => _seekReviews && widget.reviews != null;
 
+  int _cameraIndex(String name) =>
+      max(0, widget.cameras.indexWhere((c) => c.name == name));
+
+  CameraCapabilities get _cameraCaps => widget.cameras[_cameraIndex(_camera)];
+
+  void _onZoom() {
+    final zoomed = _zoom2d.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed && mounted) setState(() => _zoomed = zoomed);
+  }
+
+  /// The live stream wanted for the size of the video.
+  bool get _lightWanted => _fullScreen
+      ? widget.fullScreenLightFirst
+      : (widget.live?.lightStreamFirst ?? true);
+
+  /// Opens the camera live, images and video.
+  void _openLiveCamera() {
+    _closeLiveCamera();
+    final source = widget.live;
+    if (source == null) return;
+    _liveCamera =
+        LiveController(
+            camera: _cameraCaps,
+            source: source,
+            lightStreamFirst: _lightWanted,
+          )
+          ..onTalkProblem = _talkProblem
+          ..open()
+          ..addListener(_onLiveCamera);
+  }
+
+  void _closeLiveCamera() {
+    _liveCamera
+      ?..removeListener(_onLiveCamera)
+      ..dispose();
+    _liveCamera = null;
+    _ptzOpen = false;
+  }
+
+  void _onLiveCamera() {
+    if (mounted) setState(() {});
+  }
+
+  void _talkProblem(LiveTalkProblem problem) {
+    if (!mounted) return;
+    final l = AppLocalizations.of(context);
+    showLiveMessage(
+      context,
+      problem == LiveTalkProblem.microphone
+          ? l.liveTalkMicrophoneFailed
+          : l.liveTalkRefused,
+    );
+  }
+
+  void _ptzFailed() {
+    if (mounted) {
+      showLiveMessage(context, AppLocalizations.of(context).ptzFailed);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A phone turned shows the video alone, upright the whole screen; each
+    // turn decides, the full screen button in between.
+    final size = MediaQuery.sizeOf(context);
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        size.shortestSide >= TimelineLayout.phoneShortestSide) {
+      return;
+    }
+    final turned = size.width > size.height;
+    if (turned == _turned) return;
+    final first = _turned == null;
+    _turned = turned;
+    if (first && !turned) return;
+    _setFullScreen(turned, rebuild: false);
+    // Opened turned: the live opens straight on the full screen stream
+    // rather than on the view's, dropped at once.
+    if (first && _liveCamera != null) _openLiveCamera();
+  }
+
+  void _setFullScreen(bool value, {bool rebuild = true}) {
+    if (value == _fullScreen) return;
+    void apply() {
+      _fullScreen = value;
+      _overlay = false;
+    }
+
+    void tell() {
+      if (!mounted) return;
+      _liveCamera?.preferLight(_lightWanted);
+      widget.onFullScreen?.call(value);
+    }
+
+    SystemChrome.setEnabledSystemUIMode(
+      value ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+    if (rebuild) {
+      setState(apply);
+      tell();
+    } else {
+      // From inside a build: the screen around is told after it.
+      apply();
+      WidgetsBinding.instance.addPostFrameCallback((_) => tell());
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_fullScreen) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    _closeLiveCamera();
+    _pages.dispose();
+    _zoom2d.dispose();
     _settle?.cancel();
     _liveTick?.cancel();
     widget.data.removeListener(_onData);
@@ -243,6 +398,7 @@ class _TimelineScreenState extends State<TimelineScreen>
     _liveTick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _playhead = _now());
     });
+    _openLiveCamera();
   }
 
   Future<void> _goLive() async {
@@ -255,6 +411,7 @@ class _TimelineScreenState extends State<TimelineScreen>
   void _stopLive() {
     if (!_live) return;
     _live = false;
+    _closeLiveCamera();
     _liveTick?.cancel();
     _liveTick = null;
     if (_playhead.isAfter(_liveEdge)) _playhead = _liveEdge;
@@ -343,10 +500,38 @@ class _TimelineScreenState extends State<TimelineScreen>
   }
 
   void _selectCamera(String camera, {DateTime? at}) {
-    setState(() => _camera = camera);
+    final changed = camera != _camera;
+    if (changed) {
+      _zoom2d.value = Matrix4.identity();
+      setState(() {
+        _camera = camera;
+        _ptzOpen = false;
+      });
+    }
+    _showPage();
     _ensure();
-    if (_live && at == null) return;
+    if (_live && at == null) {
+      // The same camera again: the live goes on (talk, pad, quality kept).
+      if (changed) setState(_openLiveCamera);
+      return;
+    }
     _open(at ?? _playhead, play: _player.playing || at != null);
+  }
+
+  /// The video area shows the camera chosen elsewhere (menu, passage).
+  void _showPage() {
+    final index = _cameraIndex(_camera);
+    if (_pages.hasClients && _pages.page?.round() != index) {
+      _pages.jumpToPage(index);
+    }
+  }
+
+  /// Swiped to another camera: live stays live, a recording goes on at the
+  /// same time.
+  void _onPage(int index) {
+    final camera = widget.cameras[index].name;
+    if (camera == _camera) return;
+    _selectCamera(camera, at: _live ? null : _playhead);
   }
 
   Future<void> _seekPassage({required bool forward}) async {
@@ -536,7 +721,51 @@ class _TimelineScreenState extends State<TimelineScreen>
     final labels = {for (final c in widget.cameras) c.name: c.label};
     final now = _now();
     final playing = _player.playing || _live;
-    final export = widget.export;
+    final ptz = _ptzShown;
+    final video = _videoArea(l, locale, labels);
+
+    if (_fullScreen) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _setFullScreen(false);
+        },
+        child: ColoredBox(
+          color: Colors.black,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              video,
+              if (_overlay)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: ColoredBox(
+                    color: Colors.black.withValues(alpha: 0.6),
+                    child: SafeArea(
+                      top: false,
+                      minimum: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _toolbar(l),
+                          if (ptz != null)
+                            ptz
+                          else ...[
+                            _transport(l, playing),
+                            _bands(l, labels, now, locale),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) => Column(
@@ -549,218 +778,104 @@ class _TimelineScreenState extends State<TimelineScreen>
               constraints.maxWidth * 9 / 16,
               constraints.maxHeight * TimelineLayout.maxVideoShare,
             ),
-            child: _video(l, locale, labels),
+            child: video,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: _toolbar(l),
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               children: [
                 _cameraRow(l, labels, text),
-                Row(
-                  children: [
-                    IconButton(
-                      tooltip: l.timelinePreviousDay,
-                      icon: const Icon(Icons.chevron_left_rounded),
-                      onPressed: () => _shiftDay(-1),
-                    ),
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: widget.loadHistory == null
-                            ? null
-                            : _openCalendar,
-                        child: Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: DateFormat.MMMEd(locale)
-                                    .format(_playhead),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              TextSpan(
-                                text:
-                                    ' · ${DateFormat.Hms(locale).format(_playhead)}',
-                              ),
-                            ],
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ),
-                    if (widget.loadHistory != null)
+                if (ptz != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Center(child: ptz),
+                  )
+                else ...[
+                  Row(
+                    children: [
                       IconButton(
-                        tooltip: l.timelineCalendar,
-                        icon: const Icon(Icons.calendar_month_rounded),
-                        onPressed: _openCalendar,
+                        tooltip: l.timelinePreviousDay,
+                        icon: const Icon(Icons.chevron_left_rounded),
+                        onPressed: () => _shiftDay(-1),
                       ),
-                    IconButton(
-                      tooltip: l.timelineNextDay,
-                      icon: const Icon(Icons.chevron_right_rounded),
-                      onPressed: shiftDay(_playhead, 1).isAfter(now)
-                          ? null
-                          : () => _shiftDay(1),
-                    ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    _Transport(
-                      icon: Icons.skip_previous_rounded,
-                      label: _onReviews
-                          ? l.timelinePreviousReview
-                          : l.timelinePreviousPassage,
-                      onPressed: _seeking
-                          ? null
-                          : () => _seekPassage(forward: false),
-                    ),
-                    _Transport(
-                      icon: Icons.replay_10_rounded,
-                      label: l.timelineSeconds(
-                        TimelineScreenDefaults.jump.inSeconds,
-                      ),
-                      tooltip: l.timelineBack(
-                        TimelineScreenDefaults.jump.inSeconds,
-                      ),
-                      onPressed: () => _goTo(
-                        _playhead.subtract(TimelineScreenDefaults.jump),
-                      ),
-                    ),
-                    IconButton.filled(
-                      iconSize: 34,
-                      tooltip: playing ? l.timelinePause : l.timelinePlay,
-                      onPressed: _togglePlay,
-                      icon: Icon(
-                        playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                      ),
-                    ),
-                    _Transport(
-                      icon: Icons.forward_10_rounded,
-                      label: l.timelineSeconds(
-                        TimelineScreenDefaults.jump.inSeconds,
-                      ),
-                      tooltip: l.timelineForward(
-                        TimelineScreenDefaults.jump.inSeconds,
-                      ),
-                      onPressed: _live
-                          ? null
-                          : () => _goTo(
-                              _playhead.add(TimelineScreenDefaults.jump),
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: widget.loadHistory == null
+                              ? null
+                              : _openCalendar,
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: DateFormat.MMMEd(locale)
+                                      .format(_playhead),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                TextSpan(
+                                  text:
+                                      ' · ${DateFormat.Hms(locale).format(_playhead)}',
+                                ),
+                              ],
                             ),
-                    ),
-                    _Transport(
-                      icon: Icons.skip_next_rounded,
-                      label: _onReviews
-                          ? l.timelineNextReview
-                          : l.timelineNextPassage,
-                      onPressed: _seeking
-                          ? null
-                          : () => _seekPassage(forward: true),
-                    ),
-                    if (widget.live != null)
-                      _Transport(
-                        icon: Icons.sensors_rounded,
-                        label: l.timelineLive,
-                        tooltip: l.timelineGoLive,
-                        color: _live ? AppColors.live : null,
-                        onPressed: _live ? null : _goLive,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                _bands(l, labels, now, locale),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        children: [
-                          for (var i = 0; i < timelineZooms.length; i++)
-                            ChoiceChip(
-                              label: Text(
-                                timelineZooms[i] == null
-                                    ? l.timelineZoomAll
-                                    : l.timelineZoomHours(
-                                        timelineZooms[i]!.inHours,
-                                      ),
-                              ),
-                              selected: i == _zoom,
-                              onSelected: (_) => _setZoom(i),
-                            ),
-                        ],
-                      ),
-                    ),
-                    PopupMenuButton<double>(
-                      tooltip: l.timelineSpeed,
-                      initialValue: _player.speed,
-                      onSelected: _setSpeed,
-                      itemBuilder: (_) => [
-                        for (final s in TimelineScreenDefaults.speeds)
-                          PopupMenuItem(value: s, child: Text(_speedText(s))),
-                      ],
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 6,
+                            textAlign: TextAlign.center,
+                          ),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 2,
+                      ),
+                      if (widget.loadHistory != null)
+                        IconButton(
+                          tooltip: l.timelineCalendar,
+                          icon: const Icon(Icons.calendar_month_rounded),
+                          onPressed: _openCalendar,
+                        ),
+                      IconButton(
+                        tooltip: l.timelineNextDay,
+                        icon: const Icon(Icons.chevron_right_rounded),
+                        onPressed: shiftDay(_playhead, 1).isAfter(now)
+                            ? null
+                            : () => _shiftDay(1),
+                      ),
+                    ],
+                  ),
+                  _transport(l, playing),
+                  const SizedBox(height: 12),
+                  _bands(l, labels, now, locale),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 8,
                           children: [
-                            Icon(
-                              Icons.speed_rounded,
-                              size: 18,
-                              color: _player.speed == 1
-                                  ? AppColors.textDim
-                                  : AppColors.accent,
-                            ),
-                            Text(
-                              _speedText(_player.speed),
-                              style: text.labelMedium?.copyWith(
-                                color: _player.speed == 1
-                                    ? AppColors.textDim
-                                    : AppColors.accent,
+                            for (var i = 0; i < timelineZooms.length; i++)
+                              ChoiceChip(
+                                label: Text(
+                                  timelineZooms[i] == null
+                                      ? l.timelineZoomAll
+                                      : l.timelineZoomHours(
+                                          timelineZooms[i]!.inHours,
+                                        ),
+                                ),
+                                selected: i == _zoom,
+                                onSelected: (_) => _setZoom(i),
                               ),
-                            ),
                           ],
                         ),
                       ),
-                    ),
-                    if (widget.data.loading)
-                      Tooltip(
-                        message: l.timelineLoading,
-                        child: const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                      if (widget.data.loading)
+                        Tooltip(
+                          message: l.timelineLoading,
+                          child: const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-                if (export != null) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    spacing: 8,
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => _exportClip(export),
-                          icon: const Icon(Icons.movie_creation_outlined),
-                          label: Text(l.timelineClip),
-                        ),
-                      ),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _takingPhoto
-                              ? null
-                              : () => _takePhoto(export),
-                          icon: const Icon(Icons.photo_camera_outlined),
-                          label: Text(l.timelinePhoto),
-                        ),
-                      ),
                     ],
                   ),
                 ],
@@ -768,6 +883,204 @@ class _TimelineScreenState extends State<TimelineScreen>
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// The pan and tilt pad, shown instead of the bands; null when closed.
+  Widget? get _ptzShown {
+    final live = _liveCamera;
+    final info = live?.ptzInfo;
+    final source = widget.live?.ptz;
+    if (!_ptzOpen || live == null || info == null || !info.any) return null;
+    if (source == null) return null;
+    return PtzPad(
+      camera: live.camera.name,
+      info: info,
+      source: source,
+      onError: _ptzFailed,
+    );
+  }
+
+  /// Previous, back, play, forward, next and live.
+  Widget _transport(AppLocalizations l, bool playing) {
+    return Row(
+      children: [
+        _Transport(
+          icon: Icons.skip_previous_rounded,
+          label: _onReviews
+              ? l.timelinePreviousReview
+              : l.timelinePreviousPassage,
+          onPressed: _seeking ? null : () => _seekPassage(forward: false),
+        ),
+        _Transport(
+          icon: Icons.replay_10_rounded,
+          label: l.timelineSeconds(TimelineScreenDefaults.jump.inSeconds),
+          tooltip: l.timelineBack(TimelineScreenDefaults.jump.inSeconds),
+          onPressed: () =>
+              _goTo(_playhead.subtract(TimelineScreenDefaults.jump)),
+        ),
+        IconButton.filled(
+          iconSize: 34,
+          tooltip: playing ? l.timelinePause : l.timelinePlay,
+          onPressed: _togglePlay,
+          icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+        ),
+        _Transport(
+          icon: Icons.forward_10_rounded,
+          label: l.timelineSeconds(TimelineScreenDefaults.jump.inSeconds),
+          tooltip: l.timelineForward(TimelineScreenDefaults.jump.inSeconds),
+          onPressed: _live
+              ? null
+              : () => _goTo(_playhead.add(TimelineScreenDefaults.jump)),
+        ),
+        _Transport(
+          icon: Icons.skip_next_rounded,
+          label: _onReviews ? l.timelineNextReview : l.timelineNextPassage,
+          onPressed: _seeking ? null : () => _seekPassage(forward: true),
+        ),
+        if (widget.live != null)
+          _Transport(
+            icon: Icons.sensors_rounded,
+            label: l.timelineLive,
+            tooltip: l.timelineGoLive,
+            color: _live ? AppColors.live : null,
+            onPressed: _live ? null : _goLive,
+          ),
+      ],
+    );
+  }
+
+  /// Tools under the video: those of the live, or those of the recording.
+  Widget _toolbar(AppLocalizations l) {
+    final export = widget.export;
+    final live = _live ? _liveCamera : null;
+    final fullScreen = ToolbarButton(
+      icon: _fullScreen
+          ? Icons.fullscreen_exit_rounded
+          : Icons.fullscreen_rounded,
+      label: l.liveFullScreen,
+      active: _fullScreen,
+      onPressed: () => _setFullScreen(!_fullScreen),
+    );
+    if (live != null) {
+      final video = live.video;
+      final info = live.ptzInfo;
+      return CameraToolbar(
+        children: [
+          if (export != null)
+            ToolbarButton(
+              icon: Icons.photo_camera_outlined,
+              label: l.livePhoto,
+              busy: _takingPhoto,
+              onPressed: () => _takeLivePhoto(live, export.photos),
+            ),
+          // Sound only when the stream carries some.
+          if (live.playing && video != null && video.hasAudio)
+            ToolbarButton(
+              icon: video.muted
+                  ? Icons.volume_off_rounded
+                  : Icons.volume_up_rounded,
+              label: l.liveSound,
+              tooltip: video.muted ? l.liveSoundOn : l.liveSoundOff,
+              active: !video.muted,
+              onPressed: () => video.muted = !video.muted,
+            ),
+          if (live.talkShown)
+            ToolbarButton(
+              icon: live.talking ? Icons.mic_rounded : Icons.mic_none_rounded,
+              label: l.liveTalk,
+              tooltip: live.talking ? l.liveTalkStop : l.liveTalkStart,
+              active: live.talking,
+              busy: live.talkBusy,
+              onPressed: live.toggleTalk,
+            ),
+          if (info != null && info.any && widget.live?.ptz != null)
+            ToolbarButton(
+              icon: Icons.open_with_rounded,
+              label: l.ptz,
+              tooltip: _ptzOpen ? l.ptzHide : l.ptzShow,
+              active: _ptzOpen,
+              onPressed: () => setState(() => _ptzOpen = !_ptzOpen),
+            ),
+          if (video != null && live.camera.liveStreams.length > 1)
+            ToolbarMenu<int>(
+              icon: Icons.hd_outlined,
+              label: l.liveQuality,
+              tooltip: l.liveQuality,
+              active: live.manualStream,
+              initialValue: live.stream,
+              onSelected: live.selectStream,
+              items: [
+                for (var i = 0; i < live.camera.liveStreams.length; i++)
+                  (i, i == 0 ? l.liveStreamMain(i + 1) : l.liveStream(i + 1)),
+              ],
+            ),
+          fullScreen,
+        ],
+      );
+    }
+    return CameraToolbar(
+      children: [
+        if (export != null) ...[
+          ToolbarButton(
+            icon: Icons.photo_camera_outlined,
+            label: l.timelinePhoto,
+            busy: _takingPhoto,
+            onPressed: () => _takePhoto(export),
+          ),
+          ToolbarButton(
+            icon: Icons.movie_creation_outlined,
+            label: l.timelineClip,
+            onPressed: () => _exportClip(export),
+          ),
+        ],
+        ToolbarMenu<double>(
+          icon: Icons.speed_rounded,
+          label: _speedText(_player.speed),
+          tooltip: l.timelineSpeed,
+          active: _player.speed != 1,
+          initialValue: _player.speed,
+          onSelected: _setSpeed,
+          items: [
+            for (final s in TimelineScreenDefaults.speeds) (s, _speedText(s)),
+          ],
+        ),
+        fullScreen,
+      ],
+    );
+  }
+
+  Future<void> _takeLivePhoto(LiveController live, PhotoActions photos) async {
+    if (_takingPhoto) return;
+    setState(() => _takingPhoto = true);
+    await takeLivePhoto(context, live, photos);
+    if (mounted) setState(() => _takingPhoto = false);
+  }
+
+  /// The video of the camera played, swiped to the next camera and pinched
+  /// to zoom; in full screen a tap shows or hides the controls.
+  Widget _videoArea(
+    AppLocalizations l,
+    String locale,
+    Map<String, String> labels,
+  ) {
+    final index = _cameraIndex(_camera);
+    return GestureDetector(
+      // Moved, not rebuilt, in and out of full screen: the page shown stays
+      // the camera played.
+      key: _videoKey,
+      behavior: HitTestBehavior.opaque,
+      onTap: _fullScreen ? () => setState(() => _overlay = !_overlay) : null,
+      child: PageView.builder(
+        controller: _pages,
+        // A zoomed picture moves under the finger instead.
+        physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
+        itemCount: widget.cameras.length,
+        onPageChanged: _onPage,
+        itemBuilder: (context, i) => i == index
+            ? _video(l, locale, labels)
+            : const ColoredBox(color: Colors.black),
       ),
     );
   }
@@ -868,7 +1181,7 @@ class _TimelineScreenState extends State<TimelineScreen>
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (status == PlayerStatus.ready) _player.buildView(),
+          if (status == PlayerStatus.ready) _zoomable(_player.buildView()),
           if (status == PlayerStatus.opening)
             const Center(child: CircularProgressIndicator()),
           if (message != null)
@@ -946,13 +1259,13 @@ class _TimelineScreenState extends State<TimelineScreen>
     Map<String, String> labels,
     LiveSource live,
   ) {
-    final camera = widget.cameras.firstWhere((c) => c.name == _camera);
+    final camera = _liveCamera;
     return ColoredBox(
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          LivePane(camera: camera, source: live),
+          if (camera != null) _zoomable(LivePane(controller: camera)),
           Positioned(
             left: 8,
             top: 8,
@@ -988,6 +1301,12 @@ class _TimelineScreenState extends State<TimelineScreen>
       ),
     );
   }
+
+  Widget _zoomable(Widget child) => InteractiveViewer(
+    transformationController: _zoom2d,
+    maxScale: TimelineLayout.maxZoom,
+    child: child,
+  );
 
   /// Why the recording is shown as images, and a way to try the video again.
   Future<void> _explainImagePlayback(AppLocalizations l) async {

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -10,8 +9,14 @@ import 'package:frigate_mobile/core/frigate/client.dart';
 import 'package:frigate_mobile/core/frigate/recordings.dart';
 import 'package:frigate_mobile/core/frigate/reviews.dart';
 import 'package:frigate_mobile/core/storage/preferences.dart';
+import 'package:flutter/foundation.dart';
+import 'package:frigate_mobile/core/frigate/ptz.dart';
 import 'package:frigate_mobile/features/live/photo.dart';
 import 'package:frigate_mobile/features/live/live_pane.dart';
+import 'package:frigate_mobile/features/live/ptz_pad.dart';
+
+import '../support/fake_live.dart';
+
 import 'package:frigate_mobile/features/timeline/clip_sheet.dart';
 import 'package:frigate_mobile/features/timeline/motion_passages.dart';
 import 'package:frigate_mobile/features/timeline/recording_history.dart';
@@ -145,7 +150,13 @@ class _FakePlayer extends RecordingPlayer {
   }
 }
 
-CameraCapabilities _camera(String name, String label) => CameraCapabilities(
+CameraCapabilities _camera(
+  String name,
+  String label, {
+  List<String>? streams,
+  bool talk = false,
+  bool ptz = false,
+}) => CameraCapabilities(
   name: name,
   label: label,
   objectDetection: false,
@@ -155,10 +166,11 @@ CameraCapabilities _camera(String name, String label) => CameraCapabilities(
   motionDays: 0,
   alertDays: 0,
   audioDetection: false,
-  ptz: false,
-  talk: false,
+  ptz: ptz,
+  talk: talk,
+  talkStream: talk ? (streams ?? [name]).first : null,
   sound: false,
-  liveStreams: [name],
+  liveStreams: streams ?? [name],
 );
 
 class _FakePhotos implements PhotoActions {
@@ -725,6 +737,9 @@ void main() {
       LiveSource? live,
       ReviewSeeker? reviews,
       Size size = const Size(1080, 2340),
+      List<CameraCapabilities>? cameras,
+      bool fullScreenLightFirst = false,
+      ValueChanged<bool>? onFullScreen,
     }) async {
       // Phone-sized screen, so every control is laid out.
       tester.view.physicalSize = size;
@@ -733,7 +748,11 @@ void main() {
       await tester.pumpWidget(
         _app(
           TimelineScreen(
-            cameras: [_camera('cam_a', 'Entrée'), _camera('cam_b', 'Cour')],
+            cameras:
+                cameras ??
+                [_camera('cam_a', 'Entrée'), _camera('cam_b', 'Cour')],
+            fullScreenLightFirst: fullScreenLightFirst,
+            onFullScreen: onFullScreen,
             data: data,
             playerFactory: () => player,
             clock: () => _now,
@@ -749,11 +768,348 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('fits a phone held in landscape', (tester) async {
+    testWidgets('fits a window or a tablet in landscape', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       await pumpScreen(tester, size: const Size(2340, 1080));
       expect(tester.takeException(), isNull);
-      // The controls below stay reachable.
+      // The controls below stay reachable, no automatic full screen.
       expect(find.byTooltip('Jour précédent'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await pumpScreen(tester, size: const Size(3840, 2400));
+      expect(find.byTooltip('Jour précédent'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('a phone turned shows the video alone, upright not', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final told = <bool>[];
+      await pumpScreen(tester, onFullScreen: told.add);
+      expect(find.byType(TimelineBands), findsOneWidget);
+
+      tester.view.physicalSize = const Size(2340, 1080);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(TimelineBands), findsNothing);
+      expect(told, [true]);
+
+      // A tap shows the controls over the video.
+      await tester.tapAt(const Offset(390, 100));
+      await tester.pump();
+      expect(find.byType(TimelineBands), findsOneWidget);
+      expect(find.byTooltip('Plein écran'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(1080, 2340);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Jour précédent'), findsOneWidget);
+      expect(told, [true, false]);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('full screen button: video alone, a tap shows the controls', (
+      tester,
+    ) async {
+      final told = <bool>[];
+      await pumpScreen(tester, onFullScreen: told.add);
+      await tester.tap(find.byTooltip('Plein écran'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TimelineBands), findsNothing);
+      expect(told, [true]);
+      await tester.tapAt(const Offset(180, 100));
+      await tester.pump();
+      expect(find.byType(TimelineBands), findsOneWidget);
+      await tester.tap(find.byTooltip('Plein écran'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Jour précédent'), findsOneWidget);
+      expect(told, [true, false]);
+    });
+
+    group('live tools', () {
+      late List<FakeVideo> videos;
+      var withAudio = false;
+
+      LiveSource source({
+        bool Function(String camera)? talkAllowed,
+        PtzSource? ptz,
+        bool lightStreamFirst = true,
+      }) => LiveSource(
+        fetch: (camera, {height}) async => Uint8List(0),
+        videoFactory: (stream, {talk = false}) {
+          final video = FakeVideo(stream, hasAudio: withAudio, withTalk: talk);
+          videos.add(video);
+          return video;
+        },
+        talkAllowed: talkAllowed,
+        ptz: ptz,
+        lightStreamFirst: lightStreamFirst,
+      );
+
+      final door = _camera(
+        'cam_a',
+        'Entrée',
+        streams: ['cam_a_main', 'cam_a_sub'],
+        talk: true,
+      );
+      final export = RecordingExport(
+        open: (path, {headers = const {}}) => throw UnimplementedError(),
+        frame: (camera, time) async => Uint8List(0),
+        cacheDirectory: () async => Directory.systemTemp,
+        photos: _FakePhotos(),
+      );
+
+      setUp(() {
+        videos = [];
+        withAudio = false;
+      });
+
+      testWidgets('live: photo, sound, talk, quality, full screen', (
+        tester,
+      ) async {
+        withAudio = true;
+        await pumpScreen(
+          tester,
+          cameras: [door, _camera('cam_b', 'Cour')],
+          export: export,
+          live: source(talkAllowed: (_) => true),
+        );
+        videos.single.play();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Photo'), findsOneWidget);
+        expect(find.byTooltip('Activer le son'), findsOneWidget);
+        expect(find.byTooltip('Parler à la caméra'), findsOneWidget);
+        expect(find.byTooltip('Qualité'), findsOneWidget);
+        expect(find.byTooltip('Plein écran'), findsOneWidget);
+        expect(find.text('Extrait'), findsNothing);
+        expect(find.byTooltip('Vitesse de lecture'), findsNothing);
+
+        await tester.tap(find.byTooltip('Activer le son'));
+        await tester.pump();
+        expect(videos.single.muted, isFalse);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('recording: photo, clip, speed, full screen', (
+        tester,
+      ) async {
+        await pumpScreen(tester, cameras: [door], export: export);
+        expect(find.text('Photo'), findsOneWidget);
+        expect(find.text('Extrait'), findsOneWidget);
+        expect(find.byTooltip('Vitesse de lecture'), findsOneWidget);
+        expect(find.byTooltip('Plein écran'), findsOneWidget);
+        expect(find.byTooltip('Parler à la caméra'), findsNothing);
+        expect(find.byTooltip('Qualité'), findsNothing);
+        expect(find.byType(OutlinedButton), findsNothing);
+      });
+
+      testWidgets('no talk nor quality without the camera or the setting', (
+        tester,
+      ) async {
+        await pumpScreen(
+          tester,
+          cameras: [_camera('cam_a', 'Entrée')],
+          live: source(talkAllowed: (_) => true),
+        );
+        expect(find.byTooltip('Parler à la caméra'), findsNothing);
+        expect(find.byTooltip('Qualité'), findsNothing);
+        await pumpScreen(tester, cameras: [door], live: source());
+        expect(find.byTooltip('Parler à la caméra'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('talk reopens the video with the microphone', (
+        tester,
+      ) async {
+        await pumpScreen(
+          tester,
+          cameras: [door],
+          live: source(talkAllowed: (_) => true),
+        );
+        expect(videos.single.stream, 'cam_a_sub');
+        await tester.tap(find.byTooltip('Parler à la caméra'));
+        await tester.pump();
+        expect(videos.first.disposed, isTrue);
+        expect(videos.last.withTalk, isTrue);
+        expect(videos.last.stream, 'cam_a_main');
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('nothing overflows at 360 dp with every tool', (
+        tester,
+      ) async {
+        withAudio = true;
+        final ptz = PtzSource(
+          info: (_) async => const PtzInfo(features: {'pt', 'zoom'}),
+          send: (_, _) async {},
+        );
+        await pumpScreen(
+          tester,
+          cameras: [
+            _camera(
+              'cam_a',
+              'Entrée',
+              streams: ['cam_a_main', 'cam_a_sub'],
+              talk: true,
+              ptz: true,
+            ),
+          ],
+          export: export,
+          live: source(talkAllowed: (_) => true, ptz: ptz),
+        );
+        videos.single.play();
+        await tester.pump();
+        expect(
+          find.byTooltip('Afficher les commandes d\'orientation'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('the PTZ pad replaces the bands until closed or played', (
+        tester,
+      ) async {
+        final ptz = PtzSource(
+          info: (_) async => const PtzInfo(features: {'pt'}),
+          send: (_, _) async {},
+        );
+        await pumpScreen(
+          tester,
+          cameras: [
+            _camera('cam_a', 'Entrée', ptz: true),
+            _camera('cam_b', 'Cour'),
+          ],
+          live: source(ptz: ptz),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byTooltip('Afficher les commandes d\'orientation'),
+        );
+        await tester.pump();
+        expect(find.byType(PtzPad), findsOneWidget);
+        expect(find.byType(TimelineBands), findsNothing);
+        await tester.tap(
+          find.byTooltip('Masquer les commandes d\'orientation'),
+        );
+        await tester.pump();
+        expect(find.byType(PtzPad), findsNothing);
+        expect(find.byType(TimelineBands), findsOneWidget);
+
+        // Another camera closes it.
+        await tester.tap(
+          find.byTooltip('Afficher les commandes d\'orientation'),
+        );
+        await tester.pump();
+        await tester.tap(find.text('Lecture · Entrée'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cour').last);
+        await tester.pump();
+        expect(find.byType(PtzPad), findsNothing);
+        expect(find.byType(TimelineBands), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('swiping the live opens the next camera live', (
+        tester,
+      ) async {
+        await pumpScreen(tester, live: source());
+        await tester.fling(
+          find.byType(PageView),
+          const Offset(-300, 0),
+          1000,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Lecture · Cour'), findsOneWidget);
+        expect(find.text('DIRECT'), findsOneWidget);
+        expect(videos.first.disposed, isTrue);
+        expect(videos.last.stream, 'cam_b');
+        expect(player.opened, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('auto quality: light in the view, main in full screen, '
+          'kept while talking', (tester) async {
+        await pumpScreen(
+          tester,
+          cameras: [door],
+          live: source(talkAllowed: (_) => true),
+        );
+        expect(videos.last.stream, 'cam_a_sub');
+        await tester.tap(find.byTooltip('Plein écran'));
+        await tester.pumpAndSettle();
+        expect(videos.last.stream, 'cam_a_main');
+        await tester.tapAt(const Offset(180, 100));
+        await tester.pump();
+        await tester.tap(find.byTooltip('Plein écran'));
+        await tester.pumpAndSettle();
+        expect(videos.last.stream, 'cam_a_sub');
+
+        // Talking: the stream stays when going full screen.
+        await tester.tap(find.byTooltip('Parler à la caméra'));
+        await tester.pump();
+        final talking = videos.length;
+        await tester.tap(find.byTooltip('Plein écran'));
+        await tester.pumpAndSettle();
+        expect(videos, hasLength(talking));
+        await tester.pumpWidget(const SizedBox());
+      });
+    });
+
+    testWidgets('full screen keeps the camera chosen in the menu', (
+      tester,
+    ) async {
+      await pumpScreen(tester);
+      await tester.tap(find.text('Lecture · Entrée'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cour').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Plein écran'));
+      await tester.pumpAndSettle();
+      // The video's caption names the camera played, not a black page.
+      expect(find.text('Cour'), findsOneWidget);
+      await tester.tapAt(const Offset(180, 100));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Plein écran'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lecture · Cour'), findsOneWidget);
+      expect(find.text('Cour'), findsOneWidget);
+    });
+
+    testWidgets('choosing the camera already live keeps its live', (
+      tester,
+    ) async {
+      final videos = <FakeVideo>[];
+      await pumpScreen(
+        tester,
+        live: LiveSource(
+          fetch: (camera, {height}) async => Uint8List(0),
+          videoFactory: (stream, {talk = false}) {
+            final video = FakeVideo(stream);
+            videos.add(video);
+            return video;
+          },
+        ),
+      );
+      await tester.tap(find.text('Lecture · Entrée'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Entrée').last);
+      await tester.pumpAndSettle();
+      expect(videos, hasLength(1));
+      expect(videos.single.disposed, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('swiping a recording opens the next camera at the same time', (
+      tester,
+    ) async {
+      await pumpScreen(tester);
+      final at = player.opened.single.$2;
+      await tester.fling(find.byType(PageView), const Offset(-300, 0), 1000);
+      await tester.pumpAndSettle();
+      final (camera, start, _) = player.opened.last;
+      expect(camera, 'cam_b');
+      expect(start, at);
     });
 
     testWidgets('no clip nor photo without export', (tester) async {

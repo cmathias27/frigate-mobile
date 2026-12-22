@@ -4,10 +4,12 @@ import 'package:intl/intl.dart';
 
 import '../../app/theme.dart';
 import '../../core/frigate/capabilities.dart';
-import '../../core/frigate/ptz.dart';
 import '../../l10n/app_localizations.dart';
 import 'camera_feed.dart';
 import 'feed_tile.dart';
+import 'live_controller.dart';
+import 'live_pane.dart';
+import 'live_tools.dart';
 import 'live_video.dart';
 import 'photo.dart';
 import 'ptz_pad.dart';
@@ -64,276 +66,78 @@ class CameraFullScreen extends StatefulWidget {
   State<CameraFullScreen> createState() => _CameraFullScreenState();
 }
 
-class _CameraFullScreenState extends State<CameraFullScreen>
-    with WidgetsBindingObserver {
+class _CameraFullScreenState extends State<CameraFullScreen> {
   late final PageController _pageController;
+  late final LiveSource _source;
   late int _index;
-  CameraFeed? _feed;
-  LiveVideo? _video;
+  late LiveController _live;
   bool _immersive = false;
   bool _takingPhoto = false;
-
-  /// Chosen go2rtc stream per camera, by index in its live streams.
-  final _streamIndex = <String, int>{};
-
-  /// The next video opens with the microphone ("Talk" pressed).
-  bool _talk = false;
-
-  /// The video whose microphone problem was already told.
-  LiveVideo? _talkWarned;
-
-  /// What each camera's ONVIF control offers, read once per screen.
-  final _ptzInfos = <String, PtzInfo>{};
 
   /// Pan and tilt controls shown over the picture.
   bool _ptzOpen = false;
 
-  /// Streams of the current camera that failed since it was opened, so the
-  /// automatic switch tries each one once.
-  final _failedStreams = <int>{};
-
   CameraCapabilities get _camera => widget.cameras[_index];
-
-  int get _currentStream =>
-      _streamIndex[_camera.name] ??
-      (widget.lightStreamFirst ? _camera.liveStreams.length - 1 : 0);
-
-  bool get _videoPlaying => _video?.status == LiveVideoStatus.playing;
-
-  bool get _videoOnly =>
-      widget.videoOnly &&
-      widget.videoFactory != null &&
-      _camera.liveStreams.isNotEmpty;
-
-  PtzInfo? get _ptzInfo =>
-      widget.ptz != null && _camera.ptz ? _ptzInfos[_camera.name] : null;
-
-  bool get _talkShown =>
-      widget.videoFactory != null &&
-      _camera.talk &&
-      _camera.liveStreams.isNotEmpty &&
-      (widget.talkAllowed?.call(_camera.name) ?? false);
-
-  /// Images refresh while the video does not play, unless video only.
-  void _startImages() {
-    if (!_videoOnly) _feed?.start();
-  }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    _source = LiveSource(
+      fetch: widget.fetch,
+      videoFactory: widget.videoFactory,
+      onAuthError: widget.onAuthError,
+      lightStreamFirst: widget.lightStreamFirst,
+      tryOtherStreams: widget.tryOtherStreams,
+      videoOnly: widget.videoOnly,
+      talkAllowed: widget.talkAllowed,
+      ptz: widget.ptz,
+    );
     _index = widget.cameras.indexWhere((c) => c.name == widget.initialCamera);
     if (_index < 0) _index = 0;
     _pageController = PageController(initialPage: _index);
-    _open();
+    _live = _controller();
   }
 
-  /// (Re)opens images and video for the current camera.
-  void _open() {
-    _close();
-    _talk = false;
-    _ptzOpen = false;
-    _failedStreams.clear();
-    _loadPtz();
-    _feed = CameraFeed(
-      camera: _camera.name,
-      fetch: widget.fetch,
-      interval: LiveDefaults.fullScreenInterval,
-      onAuthError: widget.onAuthError,
-    );
-    _startImages();
-    _openVideo();
+  LiveController _controller() =>
+      LiveController(camera: _camera, source: _source)
+        ..onTalkProblem = _talkProblem
+        ..addListener(_onLive)
+        ..open();
+
+  void _onLive() {
+    if (mounted) setState(() {});
   }
 
-  /// Reads the camera's controls once; a failure hides them until the
-  /// camera is opened again.
-  Future<void> _loadPtz() async {
-    final source = widget.ptz;
-    final camera = _camera.name;
-    if (source == null || !_camera.ptz || _ptzInfos.containsKey(camera)) {
-      return;
-    }
-    PtzInfo info;
-    try {
-      info = await source.info(camera);
-    } catch (e) {
-      debugPrint('PTZ info $camera: $e');
-      return;
-    }
+  void _talkProblem(LiveTalkProblem problem) {
     if (!mounted) return;
-    setState(() => _ptzInfos[camera] = info);
+    final l = AppLocalizations.of(context);
+    showLiveMessage(
+      context,
+      problem == LiveTalkProblem.microphone
+          ? l.liveTalkMicrophoneFailed
+          : l.liveTalkRefused,
+    );
   }
 
   void _ptzFailed() {
     if (!mounted) return;
-    final l = AppLocalizations.of(context);
-    ScaffoldMessenger.of(context)
-      ..removeCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(l.ptzFailed)));
+    showLiveMessage(context, AppLocalizations.of(context).ptzFailed);
   }
 
-  void _openVideo() {
-    final factory = widget.videoFactory;
-    final streams = _camera.liveStreams;
-    if (factory == null || streams.isEmpty) return;
-    final stream = streams[_currentStream.clamp(0, streams.length - 1)];
-    final video = factory(stream, talk: _talk)..addListener(_onVideoChanged);
-    _video = video;
-    video.start();
-  }
-
-  void _closeVideo() {
-    _video
-      ?..removeListener(_onVideoChanged)
+  void _showCamera(int index) {
+    _live
+      ..removeListener(_onLive)
       ..dispose();
-    _video = null;
+    _index = index;
+    _ptzOpen = false;
+    _live = _controller();
   }
 
-  void _close() {
-    _closeVideo();
-    _feed?.dispose();
-    _feed = null;
-  }
-
-  /// Images are only needed while the video is not playing.
-  void _onVideoChanged() {
-    if (!mounted) return;
-    final video = _video;
-    if (video?.status == LiveVideoStatus.failed) {
-      _failedStreams.add(_currentStream);
-      final next = _nextStream();
-      if (next != null) {
-        // Not from inside the failed video's own notification.
-        Future.microtask(() {
-          if (mounted && identical(_video, video)) _switchStream(next);
-        });
-      }
-    }
-    if (_videoPlaying) {
-      _feed?.stop();
-    } else {
-      _startImages();
-    }
-    if (video != null) _warnTalk(video);
-    setState(() {});
-  }
-
-  /// Tells once per video why talking does not work.
-  void _warnTalk(LiveVideo video) {
-    if (!video.withTalk || identical(_talkWarned, video)) return;
-    final l = AppLocalizations.of(context);
-    final String message;
-    if (video.microphoneFailed) {
-      message = l.liveTalkMicrophoneFailed;
-    } else if (video.status == LiveVideoStatus.playing && !video.canTalk) {
-      message = l.liveTalkRefused;
-    } else {
-      return;
-    }
-    _talkWarned = video;
-    ScaffoldMessenger.of(context)
-      ..removeCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  /// Turns the microphone on or off; the first press reopens the video on
-  /// the stream that carries the backchannel, with the microphone.
-  void _toggleTalk() {
-    final video = _video;
-    if (video != null &&
-        video.withTalk &&
-        !video.microphoneFailed &&
-        video.status != LiveVideoStatus.failed) {
-      video.talking = !video.talking;
-      return;
-    }
-    final streams = _camera.liveStreams;
-    final index = streams.indexOf(_camera.talkStream ?? streams.first);
-    setState(() {
-      _talk = true;
-      _failedStreams.clear();
-      _streamIndex[_camera.name] = index < 0 ? 0 : index;
-      _closeVideo();
-      _startImages();
-      _openVideo();
-    });
-  }
-
-  /// The next stream of the camera not failed yet, when the automatic
-  /// switch is on.
-  int? _nextStream() {
-    if (!widget.tryOtherStreams) return null;
-    final count = _camera.liveStreams.length;
-    for (var step = 1; step < count; step++) {
-      final index = (_currentStream + step) % count;
-      if (!_failedStreams.contains(index)) return index;
-    }
-    return null;
-  }
-
-  /// Another stream has no backchannel: talking stops.
-  void _switchStream(int index) {
-    setState(() {
-      _talk = false;
-      _streamIndex[_camera.name] = index;
-      _closeVideo();
-      _startImages();
-      _openVideo();
-    });
-  }
-
-  void _retryVideo() {
-    setState(() {
-      _failedStreams.clear();
-      _closeVideo();
-      _openVideo();
-    });
-  }
-
-  void _selectStream(int index) {
-    _failedStreams.clear();
-    _switchStream(index);
-  }
-
-  /// Saves the picture on screen: the video frame at the stream's
-  /// resolution when the video plays, otherwise Frigate's latest image.
   Future<void> _takePhoto() async {
     if (_takingPhoto) return;
-    final l = AppLocalizations.of(context);
-    final messenger = ScaffoldMessenger.of(context);
-    final camera = _camera.name;
     setState(() => _takingPhoto = true);
-    try {
-      final jpeg = await _video?.captureFrame() ?? await widget.fetch(camera);
-      final name = photoName(camera, DateTime.now());
-      await widget.photoActions.save(jpeg, name);
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(l.livePhotoSaved(DevicePhotoActions.album)),
-          action: SnackBarAction(
-            label: l.livePhotoShare,
-            onPressed: () => widget.photoActions.share(jpeg, name),
-          ),
-        ),
-      );
-    } catch (e) {
-      debugPrint('Photo $camera: $e');
-      messenger.showSnackBar(SnackBar(content: Text(l.livePhotoFailed)));
-    } finally {
-      if (mounted) setState(() => _takingPhoto = false);
-    }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // No traffic and no open connection while the app is in the background.
-    if (state == AppLifecycleState.resumed) {
-      if (_feed == null) setState(_open);
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      if (_feed != null) setState(_close);
-    }
+    await takeLivePhoto(context, _live, widget.photoActions);
+    if (mounted) setState(() => _takingPhoto = false);
   }
 
   void _toggleImmersive() {
@@ -345,27 +149,26 @@ class _CameraFullScreenState extends State<CameraFullScreen>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     if (_immersive) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
-    _close();
+    _live
+      ..removeListener(_onLive)
+      ..dispose();
     _pageController.dispose();
     super.dispose();
   }
 
   String _subtitle(AppLocalizations l) {
-    final video = _video;
+    final video = _live.video;
     final streams = _camera.liveStreams.length;
     if (video != null && video.status != LiveVideoStatus.failed) {
-      final quality = streams > 1
-          ? ' · ${l.liveStream(_currentStream + 1)}'
-          : '';
+      final quality = streams > 1 ? ' · ${l.liveStream(_live.stream + 1)}' : '';
       return video.status == LiveVideoStatus.playing
           ? '${l.liveModeVideo}$quality'
           : l.liveVideoConnecting;
     }
-    if (_videoOnly) return l.liveVideoUnavailable;
+    if (_live.videoOnly) return l.liveVideoUnavailable;
     final images = l.liveModeSnapshots(
       LiveDefaults.fullScreenInterval.inSeconds,
     );
@@ -376,10 +179,11 @@ class _CameraFullScreenState extends State<CameraFullScreen>
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final text = Theme.of(context).textTheme;
-    final video = _video;
+    final live = _live;
+    final video = live.video;
     final streams = _camera.liveStreams;
-
-    final ptzInfo = _ptzInfo;
+    final ptzInfo = live.ptzInfo;
+    final playing = live.playing;
     return Scaffold(
       backgroundColor: Colors.black,
       extendBodyBehindAppBar: true,
@@ -403,30 +207,14 @@ class _CameraFullScreenState extends State<CameraFullScreen>
                 ],
               ),
               actions: [
-                if (video?.status == LiveVideoStatus.failed)
+                if (live.videoFailed)
                   IconButton(
                     tooltip: l.liveVideoRetry,
                     icon: const Icon(Icons.refresh_rounded),
-                    onPressed: _retryVideo,
+                    onPressed: live.retryVideo,
                   ),
                 if (video != null && streams.length > 1)
-                  PopupMenuButton<int>(
-                    tooltip: l.liveQuality,
-                    icon: const Icon(Icons.hd_outlined),
-                    initialValue: _currentStream,
-                    onSelected: _selectStream,
-                    itemBuilder: (context) => [
-                      for (var i = 0; i < streams.length; i++)
-                        PopupMenuItem(
-                          value: i,
-                          child: Text(
-                            i == 0
-                                ? l.liveStreamMain(i + 1)
-                                : l.liveStream(i + 1),
-                          ),
-                        ),
-                    ],
-                  ),
+                  LiveQualityButton(controller: live),
                 IconButton(
                   tooltip: l.liveFullScreen,
                   icon: const Icon(Icons.fullscreen_rounded),
@@ -437,14 +225,9 @@ class _CameraFullScreenState extends State<CameraFullScreen>
       body: PageView.builder(
         controller: _pageController,
         itemCount: widget.cameras.length,
-        onPageChanged: (i) {
-          setState(() {
-            _index = i;
-            _open();
-          });
-        },
+        onPageChanged: (i) => setState(() => _showCamera(i)),
         itemBuilder: (context, i) {
-          final feed = _feed;
+          final feed = live.feed;
           if (i != _index || feed == null) {
             return const Center(child: CircularProgressIndicator());
           }
@@ -458,27 +241,7 @@ class _CameraFullScreenState extends State<CameraFullScreen>
                 children: [
                   InteractiveViewer(
                     maxScale: 6,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // The video renders underneath from the start, the
-                        // images cover it until its first frame.
-                        if (video != null &&
-                            video.status != LiveVideoStatus.failed)
-                          video.buildView(BoxFit.contain),
-                        if (!_videoPlaying)
-                          ColoredBox(
-                            color: Colors.black,
-                            child: _videoOnly
-                                ? VideoWaiting(
-                                    failed:
-                                        video?.status == LiveVideoStatus.failed,
-                                    onRetry: _retryVideo,
-                                  )
-                                : FeedImage(feed: feed, fit: BoxFit.contain),
-                          ),
-                      ],
-                    ),
+                    child: LivePane(controller: live),
                   ),
                   if (!_immersive)
                     Positioned(
@@ -492,8 +255,8 @@ class _CameraFullScreenState extends State<CameraFullScreen>
                           Row(
                             spacing: 8,
                             children: [
-                              LiveBadge(stale: !_videoPlaying && feed.isStale),
-                              if (!_videoPlaying && feed.updatedAt != null)
+                              LiveBadge(stale: !playing && feed.isStale),
+                              if (!playing && feed.updatedAt != null)
                                 Text(
                                   DateFormat.yMd(
                                     Localizations.localeOf(context).toString(),
@@ -524,12 +287,12 @@ class _CameraFullScreenState extends State<CameraFullScreen>
                                 icon: Icons.photo_camera_outlined,
                                 label: l.livePhoto,
                                 busy: _takingPhoto,
-                                onPressed: feed.image != null || _videoPlaying
+                                onPressed: feed.image != null || playing
                                     ? _takePhoto
                                     : null,
                               ),
                               // Sound only when the stream carries some.
-                              if (_videoPlaying && video!.hasAudio)
+                              if (playing && video!.hasAudio)
                                 _ControlButton(
                                   icon: video.muted
                                       ? Icons.volume_off_rounded
@@ -541,22 +304,18 @@ class _CameraFullScreenState extends State<CameraFullScreen>
                                   active: !video.muted,
                                   onPressed: () => video.muted = !video.muted,
                                 ),
-                              if (_talkShown)
+                              if (live.talkShown)
                                 _ControlButton(
-                                  icon: video?.talking ?? false
+                                  icon: live.talking
                                       ? Icons.mic_rounded
                                       : Icons.mic_none_rounded,
                                   label: l.liveTalk,
-                                  tooltip: video?.talking ?? false
+                                  tooltip: live.talking
                                       ? l.liveTalkStop
                                       : l.liveTalkStart,
-                                  active: video?.talking ?? false,
-                                  busy:
-                                      video != null &&
-                                      video.withTalk &&
-                                      video.status ==
-                                          LiveVideoStatus.connecting,
-                                  onPressed: _toggleTalk,
+                                  active: live.talking,
+                                  busy: live.talkBusy,
+                                  onPressed: live.toggleTalk,
                                 ),
                               if (ptzInfo != null && ptzInfo.any)
                                 _ControlButton(
