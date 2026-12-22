@@ -7,7 +7,8 @@ import 'package:frigate_mobile/app/theme.dart';
 import 'package:frigate_mobile/core/frigate/capabilities.dart';
 import 'package:frigate_mobile/core/frigate/client.dart';
 import 'package:frigate_mobile/core/frigate/ptz.dart';
-import 'package:frigate_mobile/features/live/camera_full_screen.dart';
+import 'package:frigate_mobile/features/live/live_controller.dart';
+import 'package:frigate_mobile/features/live/live_tools.dart';
 import 'package:frigate_mobile/features/live/ptz_pad.dart';
 import 'package:frigate_mobile/l10n/app_localizations.dart';
 
@@ -51,6 +52,62 @@ Widget _app(Widget child) => MaterialApp(
   home: child,
 );
 
+/// The pad as the timeline shows it: a button once the camera's controls
+/// are read, the pad while open, a message when a command fails.
+class _PtzHarness extends StatefulWidget {
+  final CameraCapabilities camera;
+  final LiveSource source;
+
+  const _PtzHarness({required this.camera, required this.source});
+
+  @override
+  State<_PtzHarness> createState() => _PtzHarnessState();
+}
+
+class _PtzHarnessState extends State<_PtzHarness> {
+  late final LiveController _live;
+  bool _open = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _live = LiveController(camera: widget.camera, source: widget.source)
+      ..open()
+      ..addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _live.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final info = _live.ptzInfo;
+    return Scaffold(
+      body: Column(
+        children: [
+          if (info != null && info.any)
+            IconButton(
+              tooltip: _open ? l.ptzHide : l.ptzShow,
+              icon: const Icon(Icons.open_with_rounded),
+              onPressed: () => setState(() => _open = !_open),
+            ),
+          if (_open && info != null)
+            PtzPad(
+              camera: widget.camera.name,
+              info: info,
+              source: widget.source.ptz!,
+              onError: () => showLiveMessage(context, l.ptzFailed),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Frigate's ONVIF side: what each camera offers and the commands received.
 class _FakePtz {
   final infos = <String, PtzInfo>{};
@@ -84,11 +141,9 @@ void main() {
   }) async {
     await tester.pumpWidget(
       _app(
-        CameraFullScreen(
-          cameras: cams,
-          initialCamera: cams.first.name,
-          fetch: fetch,
-          ptz: withPtz ? ptz.source : null,
+        _PtzHarness(
+          camera: cams.first,
+          source: LiveSource(fetch: fetch, ptz: withPtz ? ptz.source : null),
         ),
       ),
     );
@@ -112,7 +167,7 @@ void main() {
     });
   });
 
-  group('CameraFullScreen PTZ', () {
+  group('PTZ pad', () {
     testWidgets('hold a direction to move, release to stop', (tester) async {
       ptz.infos['cam_door'] = const PtzInfo(
         features: {'pt', 'zoom'},

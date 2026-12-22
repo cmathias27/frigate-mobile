@@ -6,11 +6,8 @@ import '../../app/theme.dart';
 import '../../core/frigate/capabilities.dart';
 import '../../l10n/app_localizations.dart';
 import 'camera_feed.dart';
-import 'camera_full_screen.dart';
 import 'feed_tile.dart';
 import 'grid_fit.dart';
-import 'live_video.dart';
-import 'ptz_pad.dart';
 
 /// Automatic layout: as many cameras per page as the screen shows well.
 const liveLayoutAuto = 0;
@@ -23,12 +20,11 @@ const liveLayouts = [liveLayoutAuto, 1, 4, 9];
 const liveLayoutDefault = liveLayoutAuto;
 
 /// "Direct" tab (mock-up screen 2): every camera in pages of thumbnails
-/// sized to fill the screen, refreshed while visible; a tap opens the full
-/// screen.
+/// sized to fill the screen, refreshed while visible; a tap opens the camera
+/// (its timeline, on the live, like DS cam).
 class LiveGridScreen extends StatefulWidget {
   final List<CameraCapabilities> cameras;
   final ImageFetcher fetch;
-  final LiveVideoFactory? videoFactory;
 
   /// [liveLayoutAuto] or a fixed number of cameras per page.
   final int layout;
@@ -37,30 +33,17 @@ class LiveGridScreen extends StatefulWidget {
   /// Narrowest tile of the automatic layout.
   final double minTileWidth;
 
-  /// Passed on to the full screen.
-  final bool lightStreamFirst;
-  final bool tryOtherStreams;
-  final bool videoOnly;
-
-  /// Passed on to the full screen: "Talk" allowed on a camera.
-  final bool Function(String camera)? talkAllowed;
-
-  /// Pan, tilt and zoom in full screen; null hides them.
-  final PtzSource? ptz;
+  /// Opens a camera tapped; the grid stops refreshing until it returns.
+  final Future<void> Function(CameraCapabilities camera)? onOpen;
 
   const LiveGridScreen({
     super.key,
     required this.cameras,
     required this.fetch,
-    this.videoFactory,
     this.layout = liveLayoutDefault,
     this.onAuthError,
     this.minTileWidth = GridFitDefaults.minTileWidth,
-    this.lightStreamFirst = false,
-    this.tryOtherStreams = LiveVideoDefaults.tryOtherStreams,
-    this.videoOnly = false,
-    this.talkAllowed,
-    this.ptz,
+    this.onOpen,
   });
 
   @override
@@ -210,25 +193,12 @@ class _LiveGridScreenState extends State<LiveGridScreen>
     });
   }
 
-  Future<void> _openFullScreen(CameraCapabilities camera) async {
+  Future<void> _openCamera(CameraCapabilities camera) async {
+    final open = widget.onOpen;
+    if (open == null) return;
     setState(() => _paused = true);
     _syncFeeds();
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => CameraFullScreen(
-          cameras: widget.cameras,
-          initialCamera: camera.name,
-          fetch: widget.fetch,
-          videoFactory: widget.videoFactory,
-          onAuthError: widget.onAuthError,
-          lightStreamFirst: widget.lightStreamFirst,
-          tryOtherStreams: widget.tryOtherStreams,
-          videoOnly: widget.videoOnly,
-          talkAllowed: widget.talkAllowed,
-          ptz: widget.ptz,
-        ),
-      ),
-    );
+    await open(camera);
     if (!mounted) return;
     setState(() => _paused = false);
     _syncFeeds();
@@ -278,7 +248,7 @@ class _LiveGridScreenState extends State<LiveGridScreen>
                   cameras: _camerasOfPage(page),
                   fit: fit,
                   feeds: _feeds,
-                  onTap: _openFullScreen,
+                  onTap: _openCamera,
                 ),
               ),
             ),

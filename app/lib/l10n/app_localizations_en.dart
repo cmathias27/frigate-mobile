@@ -373,6 +373,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineNoRecordingCamera => 'No camera records on this server';
 
   @override
+  String get timelineCameraNotRecorded =>
+      'This camera does not record: live only';
+
+  @override
   String get timelineCalendar => 'Calendar';
 
   @override

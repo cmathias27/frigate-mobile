@@ -704,6 +704,12 @@ abstract class AppLocalizations {
   /// **'Aucune caméra n\'enregistre sur ce serveur'**
   String get timelineNoRecordingCamera;
 
+  /// No description provided for @timelineCameraNotRecorded.
+  ///
+  /// In fr, this message translates to:
+  /// **'Cette caméra n\'enregistre pas : direct seulement'**
+  String get timelineCameraNotRecorded;
+
   /// No description provided for @timelineCalendar.
   ///
   /// In fr, this message translates to:
