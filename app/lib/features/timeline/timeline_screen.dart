@@ -180,6 +180,7 @@ class _TimelineScreenState extends State<TimelineScreen>
   bool? _turned;
 
   late final PageController _pages;
+  final _videoKey = GlobalKey();
   final _zoom2d = TransformationController();
   bool _zoomed = false;
 
@@ -281,8 +282,8 @@ class _TimelineScreenState extends State<TimelineScreen>
             lightStreamFirst: _lightWanted,
           )
           ..onTalkProblem = _talkProblem
-          ..addListener(_onLiveCamera)
-          ..open();
+          ..open()
+          ..addListener(_onLiveCamera);
   }
 
   void _closeLiveCamera() {
@@ -330,6 +331,9 @@ class _TimelineScreenState extends State<TimelineScreen>
     _turned = turned;
     if (first && !turned) return;
     _setFullScreen(turned, rebuild: false);
+    // Opened turned: the live opens straight on the full screen stream
+    // rather than on the view's, dropped at once.
+    if (first && _liveCamera != null) _openLiveCamera();
   }
 
   void _setFullScreen(bool value, {bool rebuild = true}) {
@@ -496,14 +500,21 @@ class _TimelineScreenState extends State<TimelineScreen>
   }
 
   void _selectCamera(String camera, {DateTime? at}) {
-    if (camera != _camera) _zoom2d.value = Matrix4.identity();
-    setState(() {
-      _camera = camera;
-      _ptzOpen = false;
-    });
+    final changed = camera != _camera;
+    if (changed) {
+      _zoom2d.value = Matrix4.identity();
+      setState(() {
+        _camera = camera;
+        _ptzOpen = false;
+      });
+    }
     _showPage();
     _ensure();
-    if (_live && at == null) return setState(_openLiveCamera);
+    if (_live && at == null) {
+      // The same camera again: the live goes on (talk, pad, quality kept).
+      if (changed) setState(_openLiveCamera);
+      return;
+    }
     _open(at ?? _playhead, play: _player.playing || at != null);
   }
 
@@ -1056,6 +1067,9 @@ class _TimelineScreenState extends State<TimelineScreen>
   ) {
     final index = _cameraIndex(_camera);
     return GestureDetector(
+      // Moved, not rebuilt, in and out of full screen: the page shown stays
+      // the camera played.
+      key: _videoKey,
       behavior: HitTestBehavior.opaque,
       onTap: _fullScreen ? () => setState(() => _overlay = !_overlay) : null,
       child: PageView.builder(

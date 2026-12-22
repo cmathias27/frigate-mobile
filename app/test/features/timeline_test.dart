@@ -1056,6 +1056,50 @@ void main() {
       });
     });
 
+    testWidgets('full screen keeps the camera chosen in the menu', (
+      tester,
+    ) async {
+      await pumpScreen(tester);
+      await tester.tap(find.text('Lecture · Entrée'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cour').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Plein écran'));
+      await tester.pumpAndSettle();
+      // The video's caption names the camera played, not a black page.
+      expect(find.text('Cour'), findsOneWidget);
+      await tester.tapAt(const Offset(180, 100));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Plein écran'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lecture · Cour'), findsOneWidget);
+      expect(find.text('Cour'), findsOneWidget);
+    });
+
+    testWidgets('choosing the camera already live keeps its live', (
+      tester,
+    ) async {
+      final videos = <FakeVideo>[];
+      await pumpScreen(
+        tester,
+        live: LiveSource(
+          fetch: (camera, {height}) async => Uint8List(0),
+          videoFactory: (stream, {talk = false}) {
+            final video = FakeVideo(stream);
+            videos.add(video);
+            return video;
+          },
+        ),
+      );
+      await tester.tap(find.text('Lecture · Entrée'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Entrée').last);
+      await tester.pumpAndSettle();
+      expect(videos, hasLength(1));
+      expect(videos.single.disposed, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('swiping a recording opens the next camera at the same time', (
       tester,
     ) async {
