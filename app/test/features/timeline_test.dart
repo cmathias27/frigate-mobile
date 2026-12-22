@@ -581,6 +581,118 @@ void main() {
     });
   });
 
+  group('TimelineBands', () {
+    final spike = _now.subtract(const Duration(minutes: 30));
+    late TimelineData data;
+    late List<MotionPassage> passages;
+    late List<DateTime> times;
+
+    Future<void> pumpBands(WidgetTester tester) async {
+      final server = _FakeRecordings({
+        'cam_a': _recording(_now.subtract(const Duration(hours: 1)), _now),
+        'cam_b': _recording(
+          _now.subtract(const Duration(hours: 1)),
+          _now,
+          spikes: {spike: 90},
+        ),
+      });
+      data = TimelineData(
+        cameras: ['cam_a', 'cam_b'],
+        fetch: server.fetch,
+        clock: () => _now,
+      );
+      addTearDown(data.dispose);
+      passages = [];
+      times = [];
+      data.ensure(
+        _now.subtract(const Duration(hours: 1)),
+        _now,
+        focus: 'cam_a',
+      );
+      await tester.pump();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 328,
+                child: TimelineBands(
+                  data: data,
+                  camera: 'cam_a',
+                  labels: const {'cam_a': 'Entrée', 'cam_b': 'Cour'},
+                  allLabel: 'Toutes les caméras',
+                  playhead: spike,
+                  span: const Duration(hours: 1),
+                  now: _now,
+                  onScrubStart: () {},
+                  onScrub: (_) {},
+                  onScrubEnd: () {},
+                  onPassage: passages.add,
+                  onTime: times.add,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(data.allPassages(), isNotEmpty);
+    }
+
+    Future<void> tapBands(WidgetTester tester, double x, double y) => tester
+        .tapAt(tester.getTopLeft(find.byType(TimelineBands)) + Offset(x, y));
+
+    testWidgets('tapping the top band picks the time, not a passage', (
+      tester,
+    ) async {
+      await pumpBands(tester);
+      await tapBands(tester, 164, TimelineBands.cameraHeight / 2);
+      expect(passages, isEmpty);
+      expect(times, hasLength(1));
+    });
+
+    testWidgets('tapping the lower band picks the nearest passage', (
+      tester,
+    ) async {
+      await pumpBands(tester);
+      await tapBands(
+        tester,
+        164,
+        TimelineBands.allTop + TimelineBands.allHeight / 2,
+      );
+      expect(times, isEmpty);
+      expect(passages.single.camera, 'cam_b');
+    });
+
+    testWidgets('the lower band away from passages and the gap pick a time', (
+      tester,
+    ) async {
+      await pumpBands(tester);
+      await tapBands(
+        tester,
+        20,
+        TimelineBands.allTop + TimelineBands.allHeight / 2,
+      );
+      await tapBands(
+        tester,
+        164,
+        TimelineBands.cameraHeight + TimelineBands.gap / 2,
+      );
+      expect(passages, isEmpty);
+      expect(times, hasLength(2));
+    });
+
+    testWidgets('the ticks do nothing', (tester) async {
+      await pumpBands(tester);
+      await tapBands(
+        tester,
+        164,
+        TimelineBands.height - TimelineBands.ticksHeight / 2,
+      );
+      expect(passages, isEmpty);
+      expect(times, isEmpty);
+    });
+  });
+
   group('TimelineScreen', () {
     late _FakeRecordings server;
     late TimelineData data;

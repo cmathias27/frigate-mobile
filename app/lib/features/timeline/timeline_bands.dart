@@ -8,11 +8,13 @@ import '../../core/frigate/recordings.dart';
 import 'motion_passages.dart';
 import 'timeline_data.dart';
 
-/// The two bands of the timeline under a fixed playhead: every camera
-/// merged on top, the camera being played below, taller and detailed.
+/// The two bands of the timeline under a fixed playhead, like DS cam: the
+/// camera being played on top, taller and detailed, every camera merged
+/// below.
 ///
-/// Dragging moves time under the playhead; tapping the top band jumps to the
-/// nearest passage of any camera, tapping the lower band to that time.
+/// Dragging moves time under the playhead; tapping the camera band jumps to
+/// that time, tapping the band of every camera to the nearest passage of any
+/// camera (to that time when none is near).
 class TimelineBands extends StatelessWidget {
   final TimelineData data;
   final String camera;
@@ -51,6 +53,9 @@ class TimelineBands extends StatelessWidget {
   static const gap = 6.0;
   static const height = allHeight + gap + cameraHeight + ticksHeight;
 
+  /// Top of the band of every camera, under the camera band.
+  static const allTop = cameraHeight + gap;
+
   /// Taps within this distance of a passage select it.
   static const tapSlop = 16.0;
 
@@ -70,11 +75,12 @@ class TimelineBands extends StatelessWidget {
           onTapUp: (d) {
             final y = d.localPosition.dy;
             final x = d.localPosition.dx;
-            if (y <= allHeight) {
+            final bottom = allTop + allHeight;
+            if (y >= allTop && y <= bottom) {
               final passage = _nearest(x, width, from);
               if (passage != null) return onPassage(passage);
             }
-            if (y <= allHeight + gap + cameraHeight) onTime(timeAt(x));
+            if (y <= bottom) onTime(timeAt(x));
           },
           // Full width: a Stack lays its children out loosely, and a band
           // without width is neither painted nor draggable.
@@ -147,11 +153,10 @@ class _BandsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     _width = size.width;
-    const allTop = 0.0;
-    const cameraTop = TimelineBands.allHeight + TimelineBands.gap;
+    const allTop = TimelineBands.allTop;
+    _band(canvas, 0, TimelineBands.cameraHeight, all: false);
     _band(canvas, allTop, TimelineBands.allHeight, all: true);
-    _band(canvas, cameraTop, TimelineBands.cameraHeight, all: false);
-    _ticks(canvas, cameraTop + TimelineBands.cameraHeight, size);
+    _ticks(canvas, allTop + TimelineBands.allHeight, size);
   }
 
   void _band(Canvas canvas, double top, double height, {required bool all}) {
