@@ -87,6 +87,9 @@ class _HomeShellState extends State<HomeShell> {
   /// first in the default order, hidden ones included.
   bool _settingsReady = false;
 
+  /// The timeline shows its video alone (full screen).
+  bool _timelineFullScreen = false;
+
   @override
   void initState() {
     super.initState();
@@ -354,7 +357,11 @@ class _HomeShellState extends State<HomeShell> {
         lightStreamFirst: _settings.timelineLightFirst,
         tryOtherStreams: _settings.tryOtherStreams,
         videoOnly: _settings.liveMode == LiveMode.video,
+        talkAllowed: _settings.talkAllowed,
+        ptz: PtzSource(info: client.fetchPtzInfo, send: client.sendPtz),
       ),
+      fullScreenLightFirst: _settings.fullScreenLightFirst,
+      onFullScreen: (value) => setState(() => _timelineFullScreen = value),
       reviews: recorded.any((c) => c.objectDetection || c.audioDetection)
           ? ReviewSeeker(
               client.fetchReviews,
@@ -466,36 +473,43 @@ class _HomeShellState extends State<HomeShell> {
     ];
     final (title, _, _) = tabs[_index];
 
+    // The timeline's video alone on the screen: no bars around it.
+    final bare = _index == 1 && _timelineFullScreen;
+
     return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _index == 3 ? title : serverName,
-              style: text.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+      appBar: bare
+          ? null
+          : AppBar(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _index == 3 ? title : serverName,
+                    style: text.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (_index != 3 && cameraCount > 0)
+                    Text(
+                      l.serverInfoCameras(cameraCount),
+                      style: text.bodySmall?.copyWith(color: AppColors.textDim),
+                    ),
+                ],
+              ),
+              actions: [
+                if (_index == 0)
+                  for (final layout in liveLayouts)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: _LayoutButton(
+                        layout: layout,
+                        selected: layout == _liveLayout,
+                        onPressed: () => _setLiveLayout(layout),
+                      ),
+                    ),
+                const SizedBox(width: 8),
+              ],
             ),
-            if (_index != 3 && cameraCount > 0)
-              Text(
-                l.serverInfoCameras(cameraCount),
-                style: text.bodySmall?.copyWith(color: AppColors.textDim),
-              ),
-          ],
-        ),
-        actions: [
-          if (_index == 0)
-            for (final layout in liveLayouts)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: _LayoutButton(
-                  layout: layout,
-                  selected: layout == _liveLayout,
-                  onPressed: () => _setLiveLayout(layout),
-                ),
-              ),
-          const SizedBox(width: 8),
-        ],
-      ),
       body: switch (_index) {
         0 when client != null => _live(client, cameras),
         1 when client != null => _timeline(client, cameras),
@@ -514,14 +528,19 @@ class _HomeShellState extends State<HomeShell> {
           description: l.serverNotConnected,
         ),
       },
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: [
-          for (final (label, icon, _) in tabs)
-            NavigationDestination(icon: Icon(icon), label: label),
-        ],
-      ),
+      bottomNavigationBar: bare
+          ? null
+          : NavigationBar(
+              selectedIndex: _index,
+              onDestinationSelected: (i) => setState(() {
+                _index = i;
+                _timelineFullScreen = false;
+              }),
+              destinations: [
+                for (final (label, icon, _) in tabs)
+                  NavigationDestination(icon: Icon(icon), label: label),
+              ],
+            ),
     );
   }
 }

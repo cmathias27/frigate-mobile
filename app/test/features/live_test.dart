@@ -9,6 +9,7 @@ import 'package:frigate_mobile/core/frigate/client.dart';
 import 'package:frigate_mobile/features/live/camera_feed.dart';
 import 'package:frigate_mobile/features/live/camera_full_screen.dart';
 import 'package:frigate_mobile/features/live/feed_tile.dart';
+import 'package:frigate_mobile/features/live/live_controller.dart';
 import 'package:frigate_mobile/features/live/live_grid_screen.dart';
 import 'package:frigate_mobile/features/live/live_pane.dart';
 import 'package:frigate_mobile/features/live/live_video.dart';
@@ -778,22 +779,20 @@ void main() {
     testWidgets('video only: no image, retry after a failure', (tester) async {
       final server = _FakeServer();
       final videos = <_FakeVideo>[];
-      await tester.pumpWidget(
-        _app(
-          LivePane(
-            camera: _camera('cam_g', streams: ['cam_g_1']),
-            source: LiveSource(
-              fetch: server.fetch,
-              videoFactory: (stream, {talk = false}) {
-                final video = _FakeVideo(stream);
-                videos.add(video);
-                return video;
-              },
-              videoOnly: true,
-            ),
-          ),
+      final live = LiveController(
+        camera: _camera('cam_g', streams: ['cam_g_1']),
+        source: LiveSource(
+          fetch: server.fetch,
+          videoFactory: (stream, {talk = false}) {
+            final video = _FakeVideo(stream);
+            videos.add(video);
+            return video;
+          },
+          videoOnly: true,
         ),
-      );
+      )..open();
+      addTearDown(live.dispose);
+      await tester.pumpWidget(_app(LivePane(controller: live)));
       await tester.pump(const Duration(seconds: 2));
       expect(server.calls, isEmpty);
       expect(find.byType(VideoWaiting), findsOneWidget);
