@@ -18,7 +18,12 @@ class FakeVideo extends LiveVideo {
   final bool withTalk;
   @override
   bool canTalk = true;
+  @override
+  bool microphoneFailed = false;
   bool _talking;
+
+  /// Frame returned by [captureFrame]; null means capture unsupported.
+  Uint8List? frame;
 
   FakeVideo(this.stream, {this.hasAudio = false, this.withTalk = false})
     : _talking = withTalk;
@@ -50,7 +55,7 @@ class FakeVideo extends LiveVideo {
   }
 
   @override
-  Future<Uint8List?> captureFrame() async => null;
+  Future<Uint8List?> captureFrame() async => frame;
 
   @override
   Future<void> start() async {}

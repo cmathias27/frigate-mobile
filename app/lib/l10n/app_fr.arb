@@ -177,6 +177,7 @@
   "timelineEnd": "Fin des enregistrements",
   "timelineLoading": "Chargement de la chronologie…",
   "timelineNoRecordingCamera": "Aucune caméra n'enregistre sur ce serveur",
+  "timelineCameraNotRecorded": "Cette caméra n'enregistre pas : direct seulement",
   "timelineCalendar": "Calendrier",
   "calendarPreviousMonth": "Mois précédent",
   "calendarNextMonth": "Mois suivant",

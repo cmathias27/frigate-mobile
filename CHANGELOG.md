@@ -5,6 +5,28 @@ l'application affiche avant d'installer une mise à jour et dans
 « Nouveautés » après l'installation (décision 0003). Écrire pour
 l'utilisateur : ce qui change pour lui, pas comment c'est codé.
 
+## 0.4.0
+
+Une caméra s'ouvre comme dans DS cam : vidéo, outils et chronologie
+sur un seul écran.
+
+- Direct : toucher une caméra ouvre sa chronologie, sur le direct. La
+  flèche retour ramène à la grille. L'ancien plein écran disparaît.
+- Chronologie : la bande de la caméra passe en haut, la bande « toutes
+  les caméras » en dessous.
+- Sous la vidéo, une barre d'outils. En direct : Photo, Son, Parler,
+  Orienter, Qualité et Plein écran (Parler et Orienter seulement sur
+  les caméras qui le permettent). Sur un enregistrement : Photo,
+  Extrait, Vitesse et Plein écran.
+- Orienter : les commandes prennent la place des bandes tant qu'elles
+  sont ouvertes.
+- Glisser sur la vidéo passe à la caméra suivante (le direct reste en
+  direct, un enregistrement reprend à la même heure) ; pincer pour
+  zoomer.
+- Plein écran avec le bouton, ou en tournant le téléphone ; toucher la
+  vidéo affiche les commandes par-dessus.
+- Une caméra qui n'enregistre pas s'ouvre aussi, en direct seulement.
+
 ## 0.3.0
 
 Parler aux caméras, les orienter, et une version pour Windows.

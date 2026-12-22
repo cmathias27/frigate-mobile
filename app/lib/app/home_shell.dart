@@ -20,6 +20,7 @@ import '../features/live/ptz_pad.dart';
 import '../features/live/webrtc_live_video.dart';
 import '../features/more/more_screen.dart';
 import '../features/more/settings_screen.dart';
+import '../features/timeline/camera_view_screen.dart';
 import '../features/timeline/clip_sheet.dart';
 import '../features/timeline/image_playback.dart';
 import '../features/timeline/motion_passages.dart';
@@ -170,24 +171,11 @@ class _HomeShellState extends State<HomeShell> {
                   key: ValueKey(group?.name),
                   cameras: shown,
                   fetch: client.fetchLatestImage,
-                  videoFactory: _settings.liveMode == LiveMode.images
-                      ? null
-                      : (stream, {talk = false}) => WebRtcLiveVideo(
-                          stream: stream,
-                          negotiate: client.negotiateWebRtc,
-                          withTalk: talk,
-                        ),
                   layout: _liveLayout,
                   onAuthError: widget.controller.sessionExpired,
                   minTileWidth: _settings.tileSize.width,
-                  lightStreamFirst: _settings.fullScreenLightFirst,
-                  tryOtherStreams: _settings.tryOtherStreams,
-                  videoOnly: _settings.liveMode == LiveMode.video,
-                  talkAllowed: _settings.talkAllowed,
-                  ptz: PtzSource(
-                    info: client.fetchPtzInfo,
-                    send: client.sendPtz,
-                  ),
+                  // Every camera a swipe away, the timeline knowing them all.
+                  onOpen: (camera) => _openCamera(client, cameras, camera),
                 ),
         ),
       ],
@@ -329,12 +317,54 @@ class _HomeShellState extends State<HomeShell> {
   Widget _timeline(FrigateClient client, List<CameraCapabilities> cameras) {
     final recorded = cameras.where((c) => c.recording).toList();
     if (recorded.isEmpty) return _noRecording();
-    _prepareRecordings(client, recorded);
-    final proxy = _vodProxy!;
     final openAt = _openAt;
     _openAt = null;
+    return _timelineScreen(
+      client,
+      shown: recorded,
+      recorded: recorded,
+      openAt: openAt,
+      onFullScreen: (value) => setState(() => _timelineFullScreen = value),
+    );
+  }
+
+  /// A camera tapped in the Direct tab: its timeline on the live, over the
+  /// grid, every camera of the grid a swipe away.
+  Future<void> _openCamera(
+    FrigateClient client,
+    List<CameraCapabilities> cameras,
+    CameraCapabilities camera,
+  ) {
+    final recorded = cameras.where((c) => c.recording).toList();
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => CameraViewScreen(
+          title: AppLocalizations.of(context).tabTimeline,
+          timeline: (onFullScreen) => _timelineScreen(
+            client,
+            shown: cameras,
+            recorded: recorded,
+            initialCamera: camera.name,
+            onFullScreen: onFullScreen,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _timelineScreen(
+    FrigateClient client, {
+    required List<CameraCapabilities> shown,
+    required List<CameraCapabilities> recorded,
+    MotionPassage? openAt,
+    String? initialCamera,
+    ValueChanged<bool>? onFullScreen,
+  }) {
+    _prepareRecordings(client, recorded);
+    final proxy = _vodProxy!;
     return TimelineScreen(
-      cameras: recorded,
+      cameras: shown,
+      initialCamera: initialCamera,
       data: _timelineData!,
       playerFactory: () => FallbackRecordingPlayer(
         video: HlsRecordingPlayer(proxy),
@@ -361,7 +391,7 @@ class _HomeShellState extends State<HomeShell> {
         ptz: PtzSource(info: client.fetchPtzInfo, send: client.sendPtz),
       ),
       fullScreenLightFirst: _settings.fullScreenLightFirst,
-      onFullScreen: (value) => setState(() => _timelineFullScreen = value),
+      onFullScreen: onFullScreen,
       reviews: recorded.any((c) => c.objectDetection || c.audioDetection)
           ? ReviewSeeker(
               client.fetchReviews,

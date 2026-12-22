@@ -131,6 +131,7 @@
   "timelineEnd": "End of recordings",
   "timelineLoading": "Loading timeline…",
   "timelineNoRecordingCamera": "No camera records on this server",
+  "timelineCameraNotRecorded": "This camera does not record: live only",
   "timelineCalendar": "Calendar",
   "calendarPreviousMonth": "Previous month",
   "calendarNextMonth": "Next month",

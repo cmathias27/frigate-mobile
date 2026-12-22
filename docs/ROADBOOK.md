@@ -49,6 +49,7 @@ Une version par étape. Chaque étape se termine par une étiquette `vX.Y.Z` et 
 - [x] PTZ : orientation maintenue tant que le bouton est appuyé, zoom et positions enregistrées, en plein écran, seulement pour les caméras que Frigate pilote en ONVIF
 - [ ] Visages, plaques, recherche : seulement quand Frigate les active
 - [x] Version Windows portable (sans installation, archive zip jointe à chaque version, décision 0005)
+- [x] Vue d'une caméra façon DS cam (décision 0006) : toucher une caméra du direct ouvre sa chronologie sur le direct, bande de la caméra en haut, outils sous la vidéo (photo, son, Parler, Orienter, qualité, extrait, vitesse), glisser d'une caméra à l'autre, zoom, plein écran ; ancien plein écran supprimé
 
 ## Abandonné
 

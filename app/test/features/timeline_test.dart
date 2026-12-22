@@ -740,6 +740,7 @@ void main() {
       List<CameraCapabilities>? cameras,
       bool fullScreenLightFirst = false,
       ValueChanged<bool>? onFullScreen,
+      String? initialCamera,
     }) async {
       // Phone-sized screen, so every control is laid out.
       tester.view.physicalSize = size;
@@ -753,6 +754,7 @@ void main() {
                 [_camera('cam_a', 'Entrée'), _camera('cam_b', 'Cour')],
             fullScreenLightFirst: fullScreenLightFirst,
             onFullScreen: onFullScreen,
+            initialCamera: initialCamera,
             data: data,
             playerFactory: () => player,
             clock: () => _now,
@@ -1007,6 +1009,65 @@ void main() {
         await tester.pump();
         expect(find.byType(PtzPad), findsNothing);
         expect(find.byType(TimelineBands), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('opens live on the camera tapped in the grid', (
+        tester,
+      ) async {
+        await pumpScreen(tester, live: source(), initialCamera: 'cam_b');
+        expect(find.text('Lecture · Cour'), findsOneWidget);
+        expect(find.text('DIRECT'), findsOneWidget);
+        expect(videos.single.stream, 'cam_b');
+        expect(player.opened, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('a camera that does not record shows its live alone', (
+        tester,
+      ) async {
+        final cameras = [
+          _camera('cam_a', 'Entrée'),
+          _camera('cam_b', 'Cour'),
+          _camera('cam_c', 'Allée'),
+        ];
+        await pumpScreen(
+          tester,
+          cameras: cameras,
+          live: source(),
+          initialCamera: 'cam_c',
+        );
+        expect(find.text('Lecture · Allée'), findsOneWidget);
+        expect(find.text('DIRECT'), findsOneWidget);
+        expect(
+          find.text('Cette caméra n\'enregistre pas : direct seulement'),
+          findsOneWidget,
+        );
+        expect(find.byType(TimelineBands), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        // Back to a camera that records: its timeline.
+        await tester.fling(
+          find.byType(PageView),
+          const Offset(300, 0),
+          1000,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Lecture · Cour'), findsOneWidget);
+        expect(find.byType(TimelineBands), findsOneWidget);
+
+        // From a recording, the camera without one opens live.
+        await tester.tap(find.byTooltip('Pause'));
+        await tester.pump();
+        expect(find.text('DIRECT'), findsNothing);
+        await tester.fling(
+          find.byType(PageView),
+          const Offset(-300, 0),
+          1000,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Lecture · Allée'), findsOneWidget);
+        expect(find.text('DIRECT'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       });
 

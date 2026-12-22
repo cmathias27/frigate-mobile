@@ -39,30 +39,3 @@ Future<void> takeLivePhoto(
     messenger.showSnackBar(SnackBar(content: Text(l.livePhotoFailed)));
   }
 }
-
-/// Menu of the camera's live streams, the main one named.
-class LiveQualityButton extends StatelessWidget {
-  final LiveController controller;
-  final Color? color;
-
-  const LiveQualityButton({super.key, required this.controller, this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final streams = controller.camera.liveStreams;
-    return PopupMenuButton<int>(
-      tooltip: l.liveQuality,
-      icon: Icon(Icons.hd_outlined, color: color),
-      initialValue: controller.stream,
-      onSelected: controller.selectStream,
-      itemBuilder: (context) => [
-        for (var i = 0; i < streams.length; i++)
-          PopupMenuItem(
-            value: i,
-            child: Text(i == 0 ? l.liveStreamMain(i + 1) : l.liveStream(i + 1)),
-          ),
-      ],
-    );
-  }
-}

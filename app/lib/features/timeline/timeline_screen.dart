@@ -123,6 +123,11 @@ class TimelineScreen extends StatefulWidget {
   /// can hide its bars.
   final ValueChanged<bool>? onFullScreen;
 
+  /// The camera opened live, a tile tapped in the Direct tab; the first
+  /// camera without it. [cameras] may then hold cameras that do not record
+  /// ([data] knows only those that do): they show live alone.
+  final String? initialCamera;
+
   const TimelineScreen({
     super.key,
     required this.cameras,
@@ -137,6 +142,7 @@ class TimelineScreen extends StatefulWidget {
     this.reviews,
     this.fullScreenLightFirst = false,
     this.onFullScreen,
+    this.initialCamera,
   });
 
   @override
@@ -200,7 +206,12 @@ class _TimelineScreenState extends State<TimelineScreen>
     WidgetsBinding.instance.addObserver(this);
     final openAt = widget.openAt;
     final known = widget.cameras.any((c) => c.name == openAt?.camera);
-    _camera = known ? openAt!.camera : widget.cameras.first.name;
+    final initial = widget.initialCamera;
+    _camera = known
+        ? openAt!.camera
+        : widget.cameras.any((c) => c.name == initial)
+        ? initial!
+        : widget.cameras.first.name;
     _pages = PageController(initialPage: _cameraIndex(_camera));
     _zoom2d.addListener(_onZoom);
     _playhead = known
@@ -259,6 +270,9 @@ class _TimelineScreenState extends State<TimelineScreen>
       max(0, widget.cameras.indexWhere((c) => c.name == name));
 
   CameraCapabilities get _cameraCaps => widget.cameras[_cameraIndex(_camera)];
+
+  /// The camera played records: its timeline can be played.
+  bool get _recorded => widget.data.cameras.contains(_camera);
 
   void _onZoom() {
     final zoomed = _zoom2d.value.getMaxScaleOnAxis() > 1.01;
@@ -510,6 +524,15 @@ class _TimelineScreenState extends State<TimelineScreen>
     }
     _showPage();
     _ensure();
+    // Nothing recorded to play: its live.
+    if (!_recorded && widget.live != null) {
+      if (!_live) {
+        _goLive();
+      } else if (changed) {
+        setState(_openLiveCamera);
+      }
+      return;
+    }
     if (_live && at == null) {
       // The same camera again: the live goes on (talk, pad, quality kept).
       if (changed) setState(_openLiveCamera);
@@ -752,7 +775,7 @@ class _TimelineScreenState extends State<TimelineScreen>
                           _toolbar(l),
                           if (ptz != null)
                             ptz
-                          else ...[
+                          else if (_recorded) ...[
                             _transport(l, playing),
                             _bands(l, labels, now, locale),
                           ],
@@ -793,6 +816,17 @@ class _TimelineScreenState extends State<TimelineScreen>
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Center(child: ptz),
+                  )
+                else if (!_recorded)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      l.timelineCameraNotRecorded,
+                      textAlign: TextAlign.center,
+                      style: text.bodyMedium?.copyWith(
+                        color: AppColors.textDim,
+                      ),
+                    ),
                   )
                 else ...[
                   Row(
@@ -1100,7 +1134,7 @@ class _TimelineScreenState extends State<TimelineScreen>
       children: [
         Expanded(child: _cameraMenu(l, labels, text)),
         // An icon only: the previous and next buttons name the mode.
-        if (widget.reviews != null)
+        if (widget.reviews != null && _recorded)
           IconButton(
             tooltip: l.timelineSeekReviewsHint,
             isSelected: _seekReviews,
@@ -1108,7 +1142,7 @@ class _TimelineScreenState extends State<TimelineScreen>
             selectedIcon: const Icon(Icons.person_search_rounded),
             onPressed: () => _setSeekReviews(!_seekReviews),
           ),
-        if (widget.cameras.length > 1)
+        if (widget.data.cameras.length > 1 && _recorded)
           FilterChip(
             avatar: const Icon(Icons.grid_view_rounded, size: 18),
             label: Text(l.timelineSeekAll),
